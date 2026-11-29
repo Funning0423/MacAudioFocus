@@ -1,0 +1,12 @@
+.DS_Store
+/.build
+/Packages
+xcuserdata/
+DerivedData/
+.swiftpm/
+/dist/*.app
+/dist/*.dmg
+/dist/*.zip
+/dist/*.txt
+/dist/dmg-staging
+/dist/AppIcon.iconset
