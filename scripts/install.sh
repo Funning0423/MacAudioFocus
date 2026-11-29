@@ -25,23 +25,55 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 ARCH="$(uname -m)"
-DOWNLOAD_URL=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
-  | grep -Eo "https://github.com/${REPO}/releases/download/[^\"]+${ARCH}\\.zip" \
-  | head -n 1 || true)
+TAG=""
+DOWNLOAD_URL=""
 
+# 1) Resolve latest tag via GitHub Releases web redirect (zero api.github.com 60/hr IP rate limit)
+EFFECTIVE_URL=$(curl -fsSLI --connect-timeout 8 -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)
+if [[ "$EFFECTIVE_URL" == *"/releases/tag/"* ]]; then
+  TAG="${EFFECTIVE_URL##*/releases/tag/}"
+  TAG="${TAG%%[?#]*}"
+  TAG="${TAG%/}"
+fi
+
+# 2) Fallback: resolve latest version via jsDelivr CDN (works without proxy in Mainland China)
+if [[ -z "$TAG" ]]; then
+  CASK_VER=$(curl -fsSL --connect-timeout 8 "https://cdn.jsdelivr.net/gh/${REPO}@main/Casks/mac-audio-focus.rb" 2>/dev/null \
+    | sed -n 's/^[[:space:]]*version[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)
+  if [[ -n "$CASK_VER" ]]; then
+    TAG="v${CASK_VER#v}"
+  fi
+fi
+
+if [[ -n "$TAG" ]]; then
+  NORM_VER="${TAG#v}"
+  DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG}/MacAudioFocus-v${NORM_VER}-macOS-${ARCH}.zip"
+fi
+
+# 3) Tertiary fallback: classic GitHub REST API
 if [[ -z "$DOWNLOAD_URL" ]]; then
-  DOWNLOAD_URL=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
-    | grep -Eo "https://github.com/${REPO}/releases/download/[^\"]+\\.zip" \
+  API_JSON=$(curl -fsSL --connect-timeout 8 "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null || true)
+  DOWNLOAD_URL=$(printf '%s' "$API_JSON" \
+    | grep -Eo "https://github.com/${REPO}/releases/download/[^\"]+${ARCH}\\.zip" \
     | head -n 1 || true)
+  if [[ -z "$DOWNLOAD_URL" ]]; then
+    DOWNLOAD_URL=$(printf '%s' "$API_JSON" \
+      | grep -Eo "https://github.com/${REPO}/releases/download/[^\"]+\\.zip" \
+      | head -n 1 || true)
+  fi
 fi
 
 if [[ -z "$DOWNLOAD_URL" ]]; then
-  echo "❌ 未能从 GitHub Releases (${REPO}) 获取下载链接，请检查仓库名或 Release 是否已发布。" >&2
+  echo "❌ 未能从 GitHub Releases (${REPO}) 获取下载链接，请检查网络连接或稍后重试。" >&2
   exit 1
 fi
 
 echo "⬇️  正在下载最新版本: $DOWNLOAD_URL"
-curl -fL --progress-bar "$DOWNLOAD_URL" -o "$TMP_DIR/MacAudioFocus.zip"
+if ! curl -fL --connect-timeout 10 --progress-bar "$DOWNLOAD_URL" -o "$TMP_DIR/MacAudioFocus.zip"; then
+  MIRROR_URL="https://ghfast.top/${DOWNLOAD_URL}"
+  echo "⚠️  GitHub 直连较慢或受限，正在自动切换高速镜像下载: $MIRROR_URL"
+  curl -fL --connect-timeout 10 --progress-bar "$MIRROR_URL" -o "$TMP_DIR/MacAudioFocus.zip"
+fi
 
 echo "📦 正在解压并安装至 /Applications ..."
 ditto -x -k "$TMP_DIR/MacAudioFocus.zip" "$TMP_DIR/extracted"

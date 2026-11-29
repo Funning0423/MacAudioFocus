@@ -65,19 +65,120 @@ final class UpdateManager: ObservableObject {
         periodicTimer = timer
     }
 
+    private static var currentArchKeyword: String {
+        #if arch(arm64)
+        return "arm64"
+        #else
+        return "x86_64"
+        #endif
+    }
+
     func checkForUpdates(isManual: Bool) {
         if case .downloading = state { return }
         if isManual {
             state = .checking
         }
+        checkViaGitHubRedirect(isManual: isManual)
+    }
 
-        let apiURLString = "https://api.github.com/repos/\(githubRepo)/releases/latest"
-        guard let apiURL = URL(string: apiURLString) else {
-            if isManual { state = .error(fallbackURL: releasesPageURL) }
+    /// Channel 1: Zero-rate-limit `HEAD` redirect check on `github.com/<repo>/releases/latest`.
+    /// Unlike `api.github.com` (60 req/hr unauthenticated IP cap, which frequently returns HTTP 403 on shared proxy nodes),
+    /// standard GitHub web redirects carry no 60/hr API quota and transfer 0 body bytes.
+    private func checkViaGitHubRedirect(isManual: Bool) {
+        guard let latestURL = URL(string: "https://github.com/\(githubRepo)/releases/latest") else {
+            checkViaJsDelivrCask(isManual: isManual)
             return
         }
 
-        var req = URLRequest(url: apiURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8.0)
+        var req = URLRequest(url: latestURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 7.0)
+        req.httpMethod = "HEAD"
+        req.setValue("MacAudioFocus/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+
+        URLSession.shared.dataTask(with: req) { [weak self] _, response, error in
+            guard let self = self else { return }
+            if error == nil, let httpResp = response as? HTTPURLResponse {
+                if httpResp.statusCode == 404 {
+                    DispatchQueue.main.async { self.finishUpToDate(isManual: isManual) }
+                    return
+                }
+                if (200...399).contains(httpResp.statusCode), let finalURL = httpResp.url {
+                    let path = finalURL.path
+                    if let range = path.range(of: "/releases/tag/") {
+                        let rawSlice = String(path[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                        let rawTag = rawSlice.removingPercentEncoding ?? rawSlice
+                        if !rawTag.isEmpty {
+                            DispatchQueue.main.async {
+                                self.applyResolvedRelease(
+                                    rawTag: rawTag,
+                                    explicitZipURL: nil,
+                                    explicitHTMLURL: finalURL,
+                                    isManual: isManual
+                                )
+                            }
+                            return
+                        }
+                    } else if path.hasSuffix("/releases") {
+                        // Repo exists & responded 200, but no Release has been published yet
+                        DispatchQueue.main.async { self.finishUpToDate(isManual: isManual) }
+                        return
+                    }
+                }
+            }
+            self.checkViaJsDelivrCask(isManual: isManual)
+        }.resume()
+    }
+
+    /// Channel 2: Global / Mainland-China direct CDN fallback via jsDelivr (`Casks/mac-audio-focus.rb`).
+    /// Works reliably even without a proxy and has no GitHub API IP rate limit.
+    private func checkViaJsDelivrCask(isManual: Bool) {
+        let bucket = Int(Date().timeIntervalSince1970 / 300)
+        let caskURLString = "https://cdn.jsdelivr.net/gh/\(githubRepo)@main/Casks/mac-audio-focus.rb?t=\(bucket)"
+        guard let caskURL = URL(string: caskURLString) else {
+            checkViaGitHubAPI(isManual: isManual)
+            return
+        }
+
+        var req = URLRequest(url: caskURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 7.0)
+        req.setValue("MacAudioFocus/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            guard let self = self else { return }
+            let httpCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if error == nil, httpCode == 200,
+               let data = data,
+               let text = String(data: data, encoding: .utf8),
+               let regex = try? NSRegularExpression(pattern: #"version\s+"([^"]+)""#),
+               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+               let verRange = Range(match.range(at: 1), in: text) {
+                let ver = String(text[verRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !ver.isEmpty {
+                    let rawTag = ver.lowercased().hasPrefix("v") ? ver : "v\(ver)"
+                    DispatchQueue.main.async {
+                        self.applyResolvedRelease(
+                            rawTag: rawTag,
+                            explicitZipURL: nil,
+                            explicitHTMLURL: nil,
+                            isManual: isManual
+                        )
+                    }
+                    return
+                }
+            }
+            self.checkViaGitHubAPI(isManual: isManual)
+        }.resume()
+    }
+
+    /// Channel 3: Classic GitHub REST API tertiary fallback.
+    private func checkViaGitHubAPI(isManual: Bool) {
+        let apiURLString = "https://api.github.com/repos/\(githubRepo)/releases/latest"
+        guard let apiURL = URL(string: apiURLString) else {
+            DispatchQueue.main.async {
+                if isManual { self.state = .error(fallbackURL: self.releasesPageURL) }
+            }
+            return
+        }
+
+        var req = URLRequest(url: apiURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 7.0)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("MacAudioFocus/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
@@ -86,12 +187,8 @@ final class UpdateManager: ObservableObject {
                 guard let self = self else { return }
                 let httpCode = (response as? HTTPURLResponse)?.statusCode ?? 0
 
-                // HTTP 404 simply means no Release has been published on this repo yet -> treat cleanly as Up-to-Date!
                 if httpCode == 404 {
-                    if isManual {
-                        self.state = .upToDate
-                        self.scheduleResetUpToDateBadge()
-                    }
+                    self.finishUpToDate(isManual: isManual)
                     return
                 }
 
@@ -104,18 +201,10 @@ final class UpdateManager: ObservableObject {
                     return
                 }
 
-                let remoteVer = Self.normalizeVersion(rawTag)
-                let htmlString = (json["html_url"] as? String) ?? self.releasesPageURL.absoluteString
-                let htmlURL = URL(string: htmlString) ?? self.releasesPageURL
-
-                // Find matching `.zip` asset in GitHub Release
+                let htmlURL = (json["html_url"] as? String).flatMap(URL.init(string:))
                 var zipAssetURL: URL? = nil
                 if let assets = json["assets"] as? [[String: Any]] {
-                    #if arch(arm64)
-                    let archKeyword = "arm64"
-                    #else
-                    let archKeyword = "x86_64"
-                    #endif
+                    let archKeyword = Self.currentArchKeyword
                     for asset in assets {
                         if let name = asset["name"] as? String,
                            let dl = asset["browser_download_url"] as? String,
@@ -127,22 +216,42 @@ final class UpdateManager: ObservableObject {
                     }
                 }
 
-                if Self.isVersion(remoteVer, newerThan: self.currentVersion) {
-                    self.state = .available(version: remoteVer, zipURL: zipAssetURL, htmlURL: htmlURL)
-                    if !isManual && self.lastAutoNotifiedVersion != remoteVer {
-                        self.lastAutoNotifiedVersion = remoteVer
-                        self.postSystemUpdateNotification(newVersion: remoteVer)
-                    }
-                } else {
-                    if isManual {
-                        self.state = .upToDate
-                        self.scheduleResetUpToDateBadge()
-                    } else if case .upToDate = self.state {
-                        self.state = .idle
-                    }
-                }
+                self.applyResolvedRelease(
+                    rawTag: rawTag,
+                    explicitZipURL: zipAssetURL,
+                    explicitHTMLURL: htmlURL,
+                    isManual: isManual
+                )
             }
         }.resume()
+    }
+
+    private func applyResolvedRelease(rawTag: String, explicitZipURL: URL?, explicitHTMLURL: URL?, isManual: Bool) {
+        let remoteVer = Self.normalizeVersion(rawTag)
+        let htmlURL = explicitHTMLURL
+            ?? URL(string: "https://github.com/\(githubRepo)/releases/tag/\(rawTag)")
+            ?? releasesPageURL
+        let zipAssetURL = explicitZipURL
+            ?? URL(string: "https://github.com/\(githubRepo)/releases/download/\(rawTag)/MacAudioFocus-v\(remoteVer)-macOS-\(Self.currentArchKeyword).zip")
+
+        if Self.isVersion(remoteVer, newerThan: currentVersion) {
+            state = .available(version: remoteVer, zipURL: zipAssetURL, htmlURL: htmlURL)
+            if !isManual && lastAutoNotifiedVersion != remoteVer {
+                lastAutoNotifiedVersion = remoteVer
+                postSystemUpdateNotification(newVersion: remoteVer)
+            }
+        } else {
+            finishUpToDate(isManual: isManual)
+        }
+    }
+
+    private func finishUpToDate(isManual: Bool) {
+        if isManual {
+            state = .upToDate
+            scheduleResetUpToDateBadge()
+        } else if case .upToDate = state {
+            state = .idle
+        }
     }
 
     func performOneClickUpdate() {
@@ -152,14 +261,36 @@ final class UpdateManager: ObservableObject {
             return
         }
 
+        var candidateURLs: [URL] = [downloadURL]
+        if downloadURL.host == "github.com",
+           let mirrorURL = URL(string: "https://ghfast.top/\(downloadURL.absoluteString)") {
+            candidateURLs.append(mirrorURL)
+        }
+
         state = .downloading(percent: 10)
-        let req = URLRequest(url: downloadURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60.0)
+        downloadUpdateArchive(candidates: candidateURLs, htmlURL: htmlURL)
+    }
+
+    private func downloadUpdateArchive(candidates: [URL], htmlURL: URL) {
+        guard let currentURL = candidates.first else {
+            DispatchQueue.main.async {
+                self.state = .error(fallbackURL: htmlURL)
+            }
+            return
+        }
+
+        let req = URLRequest(url: currentURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 60.0)
         URLSession.shared.downloadTask(with: req) { [weak self] tempFileURL, response, error in
             guard let self = self else { return }
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard error == nil, code == 200, let tempFileURL = tempFileURL else {
-                DispatchQueue.main.async {
-                    self.state = .error(fallbackURL: htmlURL)
+                let remaining = Array(candidates.dropFirst())
+                if !remaining.isEmpty {
+                    self.downloadUpdateArchive(candidates: remaining, htmlURL: htmlURL)
+                } else {
+                    DispatchQueue.main.async {
+                        self.state = .error(fallbackURL: htmlURL)
+                    }
                 }
                 return
             }
@@ -185,9 +316,14 @@ final class UpdateManager: ObservableObject {
             let extractedBin = extractedApp.appendingPathComponent("Contents/MacOS/MacAudioFocus")
             guard fm.isExecutableFile(atPath: extractedBin.path) else {
                 try? fm.removeItem(at: stagingDir)
-                DispatchQueue.main.async {
-                    NSWorkspace.shared.open(htmlURL)
-                    self.state = .idle
+                let remaining = Array(candidates.dropFirst())
+                if !remaining.isEmpty {
+                    self.downloadUpdateArchive(candidates: remaining, htmlURL: htmlURL)
+                } else {
+                    DispatchQueue.main.async {
+                        NSWorkspace.shared.open(htmlURL)
+                        self.state = .idle
+                    }
                 }
                 return
             }
