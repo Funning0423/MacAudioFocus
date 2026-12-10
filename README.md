@@ -7,7 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/Funning0423/MacAudioFocus?color=2574F4&label=Download)](https://github.com/Funning0423/MacAudioFocus/releases/latest)
 [![Platform](https://img.shields.io/badge/macOS-14.0%2B%20(Sonoma%20%2F%20Sequoia%20%2F%20Tahoe)-000000?logo=apple)](https://github.com/Funning0423/MacAudioFocus/releases/latest)
 [![Swift](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](https://swift.org)
-[![License: MIT](https://img.shields.io/badge/License-MIT-13A27D.svg)](./LICENSE)
+[![License: Non-Commercial](https://img.shields.io/badge/License-Non--Commercial-orange.svg)](./LICENSE)
 
 ---
 
@@ -21,7 +21,7 @@
 
 ## 🚀 安装指南（完美解决开源未公证签名的「无法打开 / 已损坏」提示）
 
-由于本项目完全免费开源（未使用每年 \$99 的商业开发者企业签名），推荐优先使用 **方式一（终端一行命令安装）**，全程零拦截、3 秒即装即用：
+由于本项目免费供个人非商业使用（未使用每年 \$99 的商业开发者企业签名），推荐优先使用 **方式一（终端一行命令安装）**，全程零拦截、3 秒即装即用：
 
 ### 方式一：终端一键无感安装（强烈推荐 ⭐️）
 
@@ -95,6 +95,8 @@ open -a /Applications/MacAudioFocus.app --args --open-settings
 
 ---
 
-## 📄 License
+## ⚖️ 许可、不可商用与免责声明 · License, Non-Commercial Use & Disclaimer
 
-Released under the [MIT License](./LICENSE).
+- **非商用许可 · Non-Commercial License**：本仓库中由作者（`Funning0423`）编写的代码、脚本与文档采用 [Non-Commercial License](./LICENSE)，**仅限个人学习、研究与非商业使用**。未经作者书面授权，禁止用于任何商业用途、收费分发或商业产品集成。
+- **第三方声明 · Third-Party Notices**：本项目调用 macOS 系统音频与媒体控制接口，提及的 Apple、macOS、iOS 等名称与商标归各自权利人所有。
+- **免责声明 · Disclaimer**：本项目按 **“现状（AS IS）”** 提供，不附带任何明示或暗示担保。鉴于 macOS 系统版本更新可能导致底层音频/媒体桥接行为变化，作者不保证在所有系统版本或第三方播放器上持续兼容；使用本项目所产生的一切风险与后果由使用者自行承担。
