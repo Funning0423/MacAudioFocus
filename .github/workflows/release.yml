@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-macos:
-    name: Build macOS Universal/Apple Silicon Release
+    name: Build macOS Release
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -60,15 +60,10 @@ jobs:
             dist/*.zip
             dist/SHA256SUMS.txt
           body: |
-            ### 🚀 一键零拦截安装（推荐，自动处理开源未公证签名）
-            打开终端（Terminal）粘贴运行：
-            ```bash
-            MAC_AUDIO_FOCUS_REPO="${{ github.repository }}" bash -c "$(curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/install.sh)"
-            ```
+            ### 安装 MacAudioFocus
 
-            ### 📦 手动下载 DMG 安装说明
-            1. 下载下方的 `.dmg` 安装包，将 **音频焦点助手 (`MacAudioFocus.app`)** 拖入 `Applications`。
-            2. 若首次打开提示「已损坏」或「无法验证开发者」（macOS 对未购买 $99/年企业证书开源软件的默认隔离机制），在终端执行一行命令即可永久放行：
-            ```bash
-            xattr -cr /Applications/MacAudioFocus.app && open -a /Applications/MacAudioFocus.app --args --open-settings
-            ```
+            1. 选择与 Mac 芯片架构相符的 `.dmg`，同时下载 `SHA256SUMS.txt`。
+            2. 在下载目录运行 `shasum -a 256 文件名.dmg`，将文件名替换为实际名称。校验值不一致时请停止安装。
+            3. 打开磁盘映像，将 MacAudioFocus.app 拖入「应用程序」。
+
+            如果系统无法验证开发者或报告文件损坏，请停止安装并核实来源。也可以[从源码构建](https://github.com/${{ github.repository }}#build)。

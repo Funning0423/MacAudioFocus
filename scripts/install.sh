@@ -1,101 +1,66 @@
 #!/bin/bash
+# Review a local copy before running: bash scripts/install.sh
 set -euo pipefail
-
-# ==============================================================================
-# MacAudioFocus (音频焦点助手) One-Line Zero-Gatekeeper Installer
-# Usage:
-#   curl -fsSL https://raw.githubusercontent.com/Funning0423/MacAudioFocus/main/scripts/install.sh | bash
-# ==============================================================================
 
 REPO="${MAC_AUDIO_FOCUS_REPO:-Funning0423/MacAudioFocus}"
 APP_NAME="MacAudioFocus"
 INSTALL_PATH="/Applications/${APP_NAME}.app"
-TMP_DIR="$(mktemp -d /tmp/macaudiofocus_install.XXXXXX)"
-
-cleanup() {
-  rm -rf "$TMP_DIR"
-}
-trap cleanup EXIT
-
-echo "🎙 正在准备安装「音频焦点助手 (MacAudioFocus)」..."
-
-if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "❌ 错误：本应用仅支持 macOS 14.2 及更高版本。" >&2
+if ! [[ "$REPO" =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$ ]]; then
+  echo "无效的 GitHub 仓库名称。" >&2
   exit 1
 fi
-
+if [[ "$(uname -s)" != Darwin ]] || [[ "$(sw_vers -productVersion | cut -d. -f1)" -lt 14 ]]; then
+  echo "需要 macOS 14 或更高版本。" >&2
+  exit 1
+fi
 ARCH="$(uname -m)"
-TAG=""
-DOWNLOAD_URL=""
-
-# 1) Resolve latest tag via GitHub Releases web redirect (zero api.github.com 60/hr IP rate limit)
-EFFECTIVE_URL=$(curl -fsSLI --connect-timeout 8 -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)
-if [[ "$EFFECTIVE_URL" == *"/releases/tag/"* ]]; then
-  TAG="${EFFECTIVE_URL##*/releases/tag/}"
-  TAG="${TAG%%[?#]*}"
-  TAG="${TAG%/}"
-fi
-
-# 2) Fallback: resolve latest version via jsDelivr CDN (works without proxy in Mainland China)
-if [[ -z "$TAG" ]]; then
-  CASK_VER=$(curl -fsSL --connect-timeout 8 "https://cdn.jsdelivr.net/gh/${REPO}@main/Casks/mac-audio-focus.rb" 2>/dev/null \
-    | sed -n 's/^[[:space:]]*version[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)
-  if [[ -n "$CASK_VER" ]]; then
-    TAG="v${CASK_VER#v}"
-  fi
-fi
-
-if [[ -n "$TAG" ]]; then
-  NORM_VER="${TAG#v}"
-  DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG}/MacAudioFocus-v${NORM_VER}-macOS-${ARCH}.zip"
-fi
-
-# 3) Tertiary fallback: classic GitHub REST API
-if [[ -z "$DOWNLOAD_URL" ]]; then
-  API_JSON=$(curl -fsSL --connect-timeout 8 "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null || true)
-  DOWNLOAD_URL=$(printf '%s' "$API_JSON" \
-    | grep -Eo "https://github.com/${REPO}/releases/download/[^\"]+${ARCH}\\.zip" \
-    | head -n 1 || true)
-  if [[ -z "$DOWNLOAD_URL" ]]; then
-    DOWNLOAD_URL=$(printf '%s' "$API_JSON" \
-      | grep -Eo "https://github.com/${REPO}/releases/download/[^\"]+\\.zip" \
-      | head -n 1 || true)
-  fi
-fi
-
-if [[ -z "$DOWNLOAD_URL" ]]; then
-  echo "❌ 未能从 GitHub Releases (${REPO}) 获取下载链接，请检查网络连接或稍后重试。" >&2
+if [[ "$ARCH" != arm64 ]]; then
+  echo "当前安装脚本仅支持 Apple 芯片。请查看 Releases 中的其他选项。" >&2
   exit 1
 fi
+check_destination() {
+  if [[ -e "$INSTALL_PATH" || -L "$INSTALL_PATH" ]]; then
+    echo "应用已存在，未覆盖。请退出应用并从 GitHub Releases 手动更新。" >&2
+    exit 1
+  fi
+}
+check_destination
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/macaudiofocus_install.XXXXXX")"
+trap 'rm -rf "$TMP_DIR"' EXIT
 
-echo "⬇️  正在下载最新版本: $DOWNLOAD_URL"
-if ! curl -fL --connect-timeout 10 --progress-bar "$DOWNLOAD_URL" -o "$TMP_DIR/MacAudioFocus.zip"; then
-  MIRROR_URL="https://ghfast.top/${DOWNLOAD_URL}"
-  echo "⚠️  GitHub 直连较慢或受限，正在自动切换高速镜像下载: $MIRROR_URL"
-  curl -fL --connect-timeout 10 --progress-bar "$MIRROR_URL" -o "$TMP_DIR/MacAudioFocus.zip"
+fetch() {
+  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 180 "$@"
+}
+LATEST="$(fetch -I -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" || true)"
+TAG="${LATEST##*/}"
+if ! [[ "$TAG" =~ ^v[0-9]+([.][0-9]+)+$ ]]; then
+  TAG="$(fetch "https://api.github.com/repos/$REPO/releases/latest" | /usr/bin/plutil -extract tag_name raw -o - -)"
 fi
-
-echo "📦 正在解压并安装至 /Applications ..."
-ditto -x -k "$TMP_DIR/MacAudioFocus.zip" "$TMP_DIR/extracted"
-
-if [[ ! -d "$TMP_DIR/extracted/${APP_NAME}.app" ]]; then
-  echo "❌ 安装包结构校验失败。" >&2
+if ! [[ "$TAG" =~ ^v[0-9]+([.][0-9]+)+$ ]]; then
+  echo "未找到稳定的发行版本，请访问 GitHub Releases。" >&2
   exit 1
 fi
-
-# Gracefully stop running instance before replacing
-launchctl bootout "gui/$(id -u)/com.shineanl.mac-audio-focus" 2>/dev/null || true
-killall "$APP_NAME" 2>/dev/null || true
-sleep 0.3
-
-rm -rf "$INSTALL_PATH"
-ditto "$TMP_DIR/extracted/${APP_NAME}.app" "$INSTALL_PATH"
-
-# Strip quarantine attributes & refresh local ad-hoc signature so macOS Gatekeeper never blocks open-source builds!
-xattr -cr "$INSTALL_PATH"
-codesign --force --deep --sign - "$INSTALL_PATH" 2>/dev/null || true
-
-echo "🚀 正在启动「音频焦点助手」..."
-open -a "$INSTALL_PATH" --args --open-settings
-
-echo "✅ 安装完成！顶部菜单栏已出现「音频焦点助手」图标，快捷键 ⌃⌥M 可随时切换守护。"
+BASE="https://github.com/$REPO/releases/download/$TAG"
+ARCHIVE="${APP_NAME}-$TAG-macOS-$ARCH.zip"
+echo "正在下载 $REPO 的 $TAG 版本。"
+fetch "$BASE/SHA256SUMS.txt" -o "$TMP_DIR/SHA256SUMS.txt"
+EXPECTED="$(awk -v name="$ARCHIVE" '$2 == name { print $1 }' "$TMP_DIR/SHA256SUMS.txt")"
+if ! [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]; then
+  echo "未找到唯一匹配的校验值，已停止安装。" >&2
+  exit 1
+fi
+fetch "$BASE/$ARCHIVE" -o "$TMP_DIR/$ARCHIVE"
+ACTUAL="$(shasum -a 256 "$TMP_DIR/$ARCHIVE" | awk '{print $1}')"
+if [[ "$EXPECTED" != "$ACTUAL" ]]; then
+  echo "校验失败，已停止安装。" >&2
+  exit 1
+fi
+ditto -x -k "$TMP_DIR/$ARCHIVE" "$TMP_DIR/extracted"
+BUNDLE="$TMP_DIR/extracted/${APP_NAME}.app"
+if [[ ! -d "$BUNDLE" || -L "$BUNDLE" || ! -f "$BUNDLE/Contents/Info.plist" ]]; then
+  echo "安装包结构校验失败。" >&2
+  exit 1
+fi
+check_destination
+ditto "$BUNDLE" "$INSTALL_PATH"
+echo "已复制到 $INSTALL_PATH。该版本未经 Apple 公证。如系统阻止打开，请停止并核实来源。"
